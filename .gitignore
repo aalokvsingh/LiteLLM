@@ -1,0 +1,29 @@
+# Runtime secrets
+.env
+.env.local
+.env.development
+.env.staging
+.env.production
+secrets/
+credentials/
+*.pem
+*.key
+
+# Claude Code machine-local configuration
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+coverage.xml
+htmlcov/
+
+# Local runtime data
+logs/
+tmp/
+data/
