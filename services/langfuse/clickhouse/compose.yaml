@@ -1,0 +1,58 @@
+name: langfuse-clickhouse
+
+# Standalone ClickHouse backing service for self-hosted Langfuse — runs
+# completely independently of the other Langfuse backing services. See
+# docs/Langfuse-Standalone-WBS.md Deliverable D1.
+#
+# Usage:
+#   cp .env.example .env   # fill in real values
+#   docker compose --env-file .env up -d
+#   docker compose --env-file .env ps
+#
+# Plain `image:` reference (no Dockerfile) — this service needs no build-time
+# customization, so a build step would only add overhead for no benefit.
+# No custom config.d/users.d/initdb mounts — Langfuse creates its own
+# ClickHouse schema via its own migrations when langfuse-web/worker boot;
+# there's nothing here for it to need bootstrapped in advance.
+
+services:
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:26.7.1.1315   # pinned — bump deliberately, not via :latest
+    container_name: langfuse-clickhouse
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      CLICKHOUSE_DB: ${LANGFUSE_CLICKHOUSE_DB:-default}
+      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:?set LANGFUSE_CLICKHOUSE_PASSWORD in .env}
+      TZ: UTC
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+      - langfuse_clickhouse_logs:/var/log/clickhouse-server
+    ports:
+      # 0.0.0.0 (not 127.0.0.1) — deliberate, see postgres/compose.yaml comment.
+      - "${LANGFUSE_VM_CH_HTTP_PORT:-8123}:8123"   # HTTP interface -> CLICKHOUSE_URL
+      - "${LANGFUSE_VM_CH_TCP_PORT:-9000}:9000"    # native TCP -> CLICKHOUSE_MIGRATION_URL
+    healthcheck:
+      # Authenticated query, not just an HTTP ping — catches auth/user
+      # misconfiguration that a bare /ping check would miss.
+      test:
+        [
+          "CMD-SHELL",
+          "clickhouse-client --user ${LANGFUSE_CLICKHOUSE_USER:-clickhouse} --password \"$$CLICKHOUSE_PASSWORD\" --query 'SELECT 1'"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    stop_grace_period: 60s
+
+volumes:
+  langfuse_clickhouse_data:
+  langfuse_clickhouse_logs:
