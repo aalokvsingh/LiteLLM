@@ -1,0 +1,47 @@
+name: langfuse-postgres
+
+# Standalone Postgres backing service for self-hosted Langfuse — runs
+# completely independently of the other Langfuse backing services (no shared
+# network needed; only the separate local Langfuse app layer talks to this
+# over its published port). See docs/Langfuse-Standalone-WBS.md Deliverable D1.
+#
+# Usage:
+#   cp .env.example .env   # fill in real values
+#   docker compose --env-file .env up -d
+#   docker compose --env-file .env ps
+#
+# Plain `image:` reference (no Dockerfile) — this service needs no build-time
+# customization, so a build step would only add overhead for no benefit.
+
+services:
+  langfuse-postgres:
+    image: postgres:17.10   # pinned to the exact version verified during D1 — bump deliberately, not via :latest
+    container_name: langfuse-postgres
+    init: true               # proper zombie-reaping / signal-forwarding (tini)
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${LANGFUSE_DB_USER:-langfuse}
+      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD:?set LANGFUSE_DB_PASSWORD in .env}
+      POSTGRES_DB: ${LANGFUSE_DB_NAME:-langfuse}
+      TZ: UTC
+      PGTZ: UTC
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    ports:
+      # 0.0.0.0 (not 127.0.0.1) — deliberate: this must be reachable from the
+      # separate host running langfuse-web/worker. Security comes from
+      # firewalling this VM to known source IPs (see WBS §6/§9), not from
+      # loopback binding.
+      - "${LANGFUSE_VM_PG_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LANGFUSE_DB_USER:-langfuse} -d ${LANGFUSE_DB_NAME:-langfuse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+    stop_grace_period: 30s
+
+volumes:
+  langfuse_postgres_data:
