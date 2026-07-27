@@ -1,0 +1,42 @@
+services:
+  litellm:
+    image: docker.litellm.ai/berriai/litellm:main-latest
+    container_name: litellm
+    restart: unless-stopped
+
+    command:
+      - "--config"
+      - "/app/config.yaml"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "4000"
+
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      LITELLM_SALT_KEY: ${LITELLM_SALT_KEY}
+      DATABASE_URL: ${DATABASE_URL}
+      UI_USERNAME: ${UI_USERNAME}
+      UI_PASSWORD: ${UI_PASSWORD}
+
+    volumes:
+      - ./config/litellm-config.yaml:/app/config.yaml:ro
+      - ./guardrails:/app/guardrails:ro
+      - ./logs:/app/logs
+
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    ports:
+      - "127.0.0.1:4000:4000"
+
+    networks:
+      - litellm-network
+
+    mem_limit: 1500m
+    cpus: 2.0
+
+networks:
+  litellm-network:
+    external: true
+    name: litellm-network
