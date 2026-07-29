@@ -2,7 +2,8 @@ param(
   [string]$BaseUrl = "http://localhost:4000",
   [double]$MonthlyBudget = 10,
   [int]$RpmLimit = 30,
-  [int]$TpmLimit = 30000
+  [int]$TpmLimit = 30000,
+  [int]$MaxParallelRequests = 5
 )
 
 $envFile = Join-Path $PSScriptRoot "..\.env"
@@ -13,12 +14,12 @@ $masterKey = $masterLine.Substring($masterLine.IndexOf('=') + 1)
 
 $body = @{
   key_alias = "local-app"
-  models = @("local-balanced", "gemma-local", "deepseek-local")
+  models = @("chat-free", "gemma-26b-free", "gemma-31b-free", "openrouter-free")
   max_budget = $MonthlyBudget
   budget_duration = "30d"
   rpm_limit = $RpmLimit
   tpm_limit = $TpmLimit
+  max_parallel_requests = $MaxParallelRequests
 } | ConvertTo-Json
 
 Invoke-RestMethod -Method Post -Uri "$BaseUrl/key/generate" -Headers @{ Authorization = "Bearer $masterKey" } -ContentType "application/json" -Body $body
-

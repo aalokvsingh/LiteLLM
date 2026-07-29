@@ -1,60 +1,122 @@
+# LiteLLM model and routing configuration
+#
+# ACTIVE PROVIDER: OpenRouter
+# - Create an API key at https://openrouter.ai/settings/keys
+# - Put it in .env as OPENROUTER_API_KEY=sk-or-v1-...
+# - Free models have provider-side availability and rate limits; they are not
+#   guaranteed for production workloads. Re-check https://openrouter.ai/models?pricing=free
+#   before changing a model identifier.
+
 model_list:
-  # Public alias with two heterogeneous local deployments. LiteLLM chooses one
-  # using the strategy below and weights the choice by rpm/tpm capacity.
-  - model_name: local-balanced
+  # Stable public alias for applications. Two currently free Gemma deployments
+  # share this alias, so LiteLLM can load-balance between them.
+  - model_name: chat-free
     litellm_params:
-      model: os.environ/OLLAMA_MODEL
-      api_base: os.environ/OLLAMA_API_BASE
-      rpm: 30
-      tpm: 30000
-      input_cost_per_token: 0.0000001
-      output_cost_per_token: 0.0000002
-  - model_name: local-balanced
-    litellm_params:
-      model: os.environ/LLAMACPP_MODEL
-      api_base: os.environ/LLAMACPP_API_BASE
-      api_key: os.environ/LLAMACPP_API_KEY
-      rpm: 20
-      tpm: 20000
+      model: openrouter/google/gemma-4-26b-a4b-it:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      # Nominal internal chargeback prices make LiteLLM budgets decrease even
+      # though OpenRouter currently bills this endpoint at $0. Values are USD
+      # per token: $0.10/M input and $0.20/M output. Adjust to your policy.
       input_cost_per_token: 0.0000001
       output_cost_per_token: 0.0000002
 
-  # Explicit aliases make routing predictable and allow Gemma -> DeepSeek failover.
-  - model_name: gemma-local
+  - model_name: chat-free
     litellm_params:
-      model: os.environ/OLLAMA_MODEL
-      api_base: os.environ/OLLAMA_API_BASE
-      rpm: 30
-      tpm: 30000
+      model: openrouter/google/gemma-4-31b-it:free
+      api_key: os.environ/OPENROUTER_API_KEY
       input_cost_per_token: 0.0000001
       output_cost_per_token: 0.0000002
-  - model_name: deepseek-local
+
+  # Direct aliases are useful for testing or selecting a specific model.
+  - model_name: gemma-26b-free
     litellm_params:
-      model: os.environ/LLAMACPP_MODEL
-      api_base: os.environ/LLAMACPP_API_BASE
-      api_key: os.environ/LLAMACPP_API_KEY
-      rpm: 20
-      tpm: 20000
+      model: openrouter/google/gemma-4-26b-a4b-it:free
+      api_key: os.environ/OPENROUTER_API_KEY
       input_cost_per_token: 0.0000001
       output_cost_per_token: 0.0000002
+
+  - model_name: gemma-31b-free
+    litellm_params:
+      model: openrouter/google/gemma-4-31b-it:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000002
+
+  # OpenRouter chooses from its current pool of zero-cost models. This is the
+  # fallback when both explicit Gemma deployments are unavailable. The chosen
+  # model may be from any family and can vary between requests.
+  - model_name: openrouter-free
+    litellm_params:
+      model: openrouter/openrouter/free
+      api_key: os.environ/OPENROUTER_API_KEY
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000002
+
+  # DEEPSEEK AND LLAMA NOTE
+  # As of 2026-07-29, OpenRouter's live /api/v1/models catalog has no active
+  # zero-cost DeepSeek or Llama entries. Do not use an old :free slug merely
+  # because an archived model page still exists. When one becomes available,
+  # verify its exact ID in the live catalog and add it like this:
+  #
+  # - model_name: deepseek-free
+  #   litellm_params:
+  #     model: openrouter/<verified-deepseek-id>:free
+  #     api_key: os.environ/OPENROUTER_API_KEY
+  #
+  # - model_name: llama-free
+  #   litellm_params:
+  #     model: openrouter/<verified-llama-id>:free
+  #     api_key: os.environ/OPENROUTER_API_KEY
+
+  # OPTIONAL LOCAL OLLAMA MODEL (disabled)
+  # Uncomment this complete block after Ollama is running and the model has
+  # been pulled. The Docker host mapping is already in docker-compose.yml.
+  # Also uncomment OLLAMA_API_BASE and OLLAMA_MODEL in .env.
+  #
+  # - model_name: gemma-local
+  #   litellm_params:
+  #     model: os.environ/OLLAMA_MODEL
+  #     api_base: os.environ/OLLAMA_API_BASE
+  #     # These nominal costs make LiteLLM budget accounting meaningful for a
+  #     # locally hosted model. Adjust them to your internal chargeback cost.
+  #     input_cost_per_token: 0.0000001
+  #     output_cost_per_token: 0.0000002
 
 router_settings:
+  # simple-shuffle distributes chat-free traffic across healthy deployments.
   routing_strategy: simple-shuffle
   num_retries: 2
   timeout: 120
+  # Temporarily remove repeatedly failing deployments from routing.
   allowed_fails: 2
   cooldown_time: 30
 
 litellm_settings:
+  # Ignore unsupported optional request parameters instead of rejecting the
+  # entire request when different free providers support different features.
   drop_params: true
   request_timeout: 120
   num_retries: 2
+  # If all chat-free Gemma deployments fail after retries, use OpenRouter's
+  # free-model router. This improves availability but does not guarantee family.
   fallbacks:
-    - gemma-local: [deepseek-local]
+    - chat-free: [openrouter-free]
+    - gemma-26b-free: [openrouter-free]
+    - gemma-31b-free: [openrouter-free]
 
 general_settings:
+  # Master key protects administration and API access. Applications should use
+  # separately generated virtual keys with their own budgets and rate limits.
   master_key: os.environ/LITELLM_MASTER_KEY
+  # External PostgreSQL persists keys, usage, spend, and budget state.
   database_url: os.environ/DATABASE_URL
+  # Pool size is per LiteLLM worker; total possible connections scale with
+  # LITELLM_WORKERS.
   database_connection_pool_limit: 10
   database_connection_timeout: 60
   disable_spend_logs: false
+  # Fail closed makes PostgreSQL authoritative for budget admission. If spend
+  # cannot be verified, reject the request instead of risking budget overrun.
+  fail_closed_budget_enforcement: true
+  # Count prompt + completion tokens for virtual-key TPM enforcement.
+  token_rate_limit_type: total
