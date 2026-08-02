@@ -1,0 +1,41 @@
+name: litellm-service
+
+# One Compose file builds and runs locally. A remote VM uses the same file with
+# `pull` and `up --no-build`, so it runs the already-tested registry image.
+services:
+  litellm:
+    image: ${IMAGE_REPOSITORY:-litellm-service}:${IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        LITELLM_BASE_IMAGE: ${LITELLM_BASE_IMAGE:-docker.litellm.ai/berriai/litellm:main-latest}
+        IMAGE_VERSION: ${IMAGE_TAG:-local}
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "${LITELLM_WORKERS:-2}"]
+    env_file:
+      - ./runtime/nonsecret.env
+      - ./runtime/secrets.env
+    ports:
+      - "0.0.0.0:${LITELLM_PORT:-4000}:4000"
+    extra_hosts:
+      # Local Docker only. Kubernetes/remote production should use real DNS in
+      # DATABASE_URL rather than host.docker.internal.
+      - "host.docker.internal:host-gateway"
+    networks:
+      - platform
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 45s
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  platform:
+    name: litellm-platform
+    external: true

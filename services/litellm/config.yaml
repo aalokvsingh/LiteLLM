@@ -1,0 +1,63 @@
+# This file is baked into the immutable service image. It must never contain
+# credentials. Provider/database keys are loaded from runtime environment vars.
+
+model_list:
+  # Both deployments share one public alias. LiteLLM load-balances requests to
+  # `chat-free` between the currently available free Gemma endpoints.
+  - model_name: chat-free
+    litellm_params:
+      model: openrouter/google/gemma-4-26b-a4b-it:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      # Nominal internal prices make budget controls meaningful even though the
+      # provider currently charges $0: $0.10/M input, $0.20/M output tokens.
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000002
+
+  - model_name: chat-free
+    litellm_params:
+      model: openrouter/google/gemma-4-31b-it:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000002
+
+  # OpenRouter selects from its current free pool. This improves fallback
+  # availability but does not guarantee a specific model family.
+  - model_name: free-fallback
+    litellm_params:
+      model: openrouter/openrouter/free
+      api_key: os.environ/OPENROUTER_API_KEY
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000002
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 2
+  timeout: 120
+  allowed_fails: 2
+  cooldown_time: 30
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 120
+  num_retries: 2
+  fallbacks:
+    - chat-free: [free-fallback]
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  database_connection_pool_limit: 10
+  database_connection_timeout: 60
+  disable_spend_logs: false
+  fail_closed_budget_enforcement: true
+  token_rate_limit_type: total
+
+# FUTURE OLLAMA EXAMPLE (disabled)
+# Rebuild the image after adding this deployment. The runtime URL can still be
+# supplied through an environment variable, keeping the image portable.
+#
+# model_list:
+#   - model_name: gemma-local
+#     litellm_params:
+#       model: ollama_chat/gemma3:4b-it-q4_K_M
+#       api_base: os.environ/OLLAMA_API_BASE

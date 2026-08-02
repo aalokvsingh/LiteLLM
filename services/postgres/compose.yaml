@@ -1,0 +1,38 @@
+name: litellm-postgres
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17.10}
+    container_name: litellm-postgres
+    env_file:
+      - ./runtime/nonsecret.env
+      - ./runtime/secrets.env
+    ports:
+      # Local administration only. LiteLLM connects over the private Docker
+      # network on postgres:5432 and does not use this published host port.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      platform:
+        aliases:
+          - postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  postgres_data:
+
+networks:
+  platform:
+    name: litellm-platform
+    external: true

@@ -1,0 +1,71 @@
+name: Build LiteLLM image
+
+on:
+  push:
+    branches: [main, litellm]
+    paths:
+      - services/litellm/**
+      - .github/workflows/litellm-build-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-push:
+    # A local/private registry requires a self-hosted Linux runner that can
+    # reach it. Add the `litellm-builder` label to that runner.
+    runs-on: [self-hosted, linux, litellm-builder]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: services/litellm
+    env:
+      IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+      LITELLM_BASE_IMAGE: ${{ vars.LITELLM_BASE_IMAGE }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate required variables
+        run: |
+          set -euo pipefail
+          test -n "$IMAGE_REPOSITORY"
+          test -n "$LITELLM_BASE_IMAGE"
+
+      - name: Build immutable commit image
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker build --pull \
+            --build-arg "LITELLM_BASE_IMAGE=$LITELLM_BASE_IMAGE" \
+            --build-arg "IMAGE_VERSION=$IMAGE_TAG" \
+            -t "$IMAGE_REPOSITORY:$IMAGE_TAG" .
+
+      - name: Verify config and secret exclusion
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="$IMAGE_REPOSITORY:$IMAGE_TAG"
+          host_hash=$(sha256sum config.yaml | awk '{print $1}')
+          image_hash=$(docker run --rm --entrypoint sha256sum "$image" /app/config.yaml | awk '{print $1}')
+          test "$host_hash" = "$image_hash"
+          docker run --rm --entrypoint sh "$image" -c 'test ! -e /app/.env && test ! -e /.env'
+
+      - name: Push tested image
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: docker push "$IMAGE_REPOSITORY:$IMAGE_TAG"
+
+      - name: Report immutable digest
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="$IMAGE_REPOSITORY:$IMAGE_TAG"
+          docker pull "$image"
+          docker image inspect "$image" --format '{{index .RepoDigests 0}}' >> "$GITHUB_STEP_SUMMARY"
+
