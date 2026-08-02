@@ -1,199 +1,215 @@
-# Local LiteLLM gateway
+# LiteLLM service template
 
-Production-oriented Docker Compose deployment of LiteLLM using OpenRouter free models, with an optional commented configuration for future local Ollama use.
-
-## Layout
+Production-oriented template for this reusable workflow:
 
 ```text
-litellm-local/
-├── docker-compose.yml     # LiteLLM only; PostgreSQL is an external service
-├── config.yaml            # models, routing, load balancing, fallback
-├── .env.example           # secrets, image, host endpoints, model IDs
-├── .gitignore
-└── scripts/
-    └── create-key.ps1     # budgeted and rate-limited client key
+build once -> run locally -> test -> push exact image -> run on a VM
 ```
 
-No Dockerfile is needed: the official LiteLLM image accepts the config directly. PostgreSQL is provided separately by `../langfuse/postgres`; LiteLLM does not start or own a database container. PostgreSQL persists keys, spend, budgets, and rate-limit metadata.
+The image contains the LiteLLM runtime and versioned, non-secret `config.yaml`. Environment-specific values and secrets are supplied only when the container starts.
 
-## What is configured
+## Structure
 
-- `chat-free` load-balances across two currently free OpenRouter Gemma deployments using `simple-shuffle`.
-- Direct `gemma-26b-free` and `gemma-31b-free` aliases are available for deterministic selection.
-- Failed Gemma requests fall back to `openrouter-free`, which selects from OpenRouter's current free pool.
-- Virtual keys enforce client `rpm_limit`, `tpm_limit`, and a recurring budget. `scripts/create-key.ps1` creates a 30 RPM, 30,000 TPM, $10/30-day key by default.
-- Explicit nominal token prices make spend/budget accounting work for otherwise unpriced local models. Adjust them to represent electricity, hardware depreciation, or an internal chargeback rate.
-- Container and dependency health checks, restarts, an init process, PostgreSQL persistence, and no-new-privileges are enabled.
-
-## 1. Configure OpenRouter
-
-Create an API key at [OpenRouter Keys](https://openrouter.ai/settings/keys) and set it in `.env`:
-
-```dotenv
-OPENROUTER_API_KEY=sk-or-v1-your-real-key
+```text
+services/litellm/
+|-- Dockerfile
+|-- .dockerignore
+|-- compose.yaml
+|-- config.yaml
+|-- build.env.example
+|-- runtime/
+|   |-- nonsecret.env.example
+|   `-- secrets.env.example
+`-- scripts/
+    |-- init-local.sh
+    |-- build.sh
+    |-- run.sh
+    |-- smoke-test.sh
+    |-- create-key.sh
+    |-- push.sh
+    `-- export-image.sh
 ```
 
-Free model availability and provider rate limits can change. The active identifiers were checked against OpenRouter's live model catalog on 2026-07-29. At that time Gemma had free variants, while DeepSeek and Llama did not. The config explains how to add verified free variants when they become available.
+## Configuration boundary
 
-### Optional future Ollama
+| File | Purpose | Future mapping |
+|---|---|---|
+| `build.env` | Image repository, tag, base image | CI/CD variables |
+| `runtime/nonsecret.env` | Port, workers, environment | ConfigMap |
+| `runtime/secrets.env` | Master key, provider key, database URL | Secret/external secret manager |
+| `config.yaml` | Versioned LiteLLM routing and controls | Baked into tested image |
 
-When Ollama is available, pull the model and make it reachable from Docker:
+This boundary means Kubernetes can be added later without changing the Dockerfile, image, or application configuration.
 
-```powershell
-ollama pull gemma3:4b-it-q4_K_M
-curl.exe http://localhost:11434/api/tags
-```
-
-Set `OLLAMA_HOST=0.0.0.0:11434` for the Ollama service, then uncomment the Ollama variables in `.env` and the complete `gemma-local` deployment block in `config.yaml`.
-
-Security note: binding to `0.0.0.0` can expose model servers to the LAN. Restrict ports 11434 and 8080 with the host firewall; only Docker/localhost should be allowed.
-
-### Docker Desktop and Linux host addressing
-
-The default `host.docker.internal` works natively in Docker Desktop. Compose's `extra_hosts: host-gateway` mapping supplies the same name on modern Docker Engine for Linux. If the model servers run on another machine, replace the bases with that machine's reachable LAN/DNS address. If LiteLLM and the model servers later share one Compose network, use service DNS names such as `http://ollama:11434` instead.
-
-Do not use `localhost` in `config.yaml`: inside the LiteLLM container it means the LiteLLM container itself.
-
-## 2. Prepare the external PostgreSQL database
-
-Start the standalone PostgreSQL service first from `../langfuse/postgres`. LiteLLM should have a dedicated database and login role in that PostgreSQL instance—do not place LiteLLM tables in Langfuse's application database.
-
-For an already-running PostgreSQL container, an administrator can create them once (replace the password):
-
-```sql
-CREATE ROLE litellm WITH LOGIN PASSWORD 'replace-with-a-strong-password';
-CREATE DATABASE litellm OWNER litellm;
-```
-
-Set `DATABASE_URL` in LiteLLM's `.env` to the matching credentials and the host-published PostgreSQL port, for example:
-
-```dotenv
-DATABASE_URL=postgresql://litellm:URL_ENCODED_PASSWORD@host.docker.internal:5432/litellm
-```
-
-If `LANGFUSE_VM_PG_PORT` is not `5432`, use its value in this URL. `host.docker.internal` works on Docker Desktop, and this Compose file adds the Linux `host-gateway` mapping. The LiteLLM stack cannot use Compose `depends_on` for a container owned by another Compose project, so start PostgreSQL and confirm its health before LiteLLM.
-
-## 3. Configure and start LiteLLM
-
-```powershell
-Copy-Item .env.example .env
-# Edit .env and replace both change-me secrets; verify model names and ports.
-docker compose pull
-docker compose config
-docker compose up -d
-docker compose ps
-docker compose logs -f litellm
-```
-
-Use a long random `LITELLM_MASTER_KEY` beginning with `sk-`. For a controlled deployment, replace the mutable image tag in `.env` with a tested version or digest before rollout.
-
-Health endpoints:
-
-```powershell
-curl.exe http://localhost:4000/health/liveliness
-curl.exe -H "Authorization: Bearer YOUR_MASTER_KEY" http://localhost:4000/health/readiness
-```
-
-## 4. Create a client key with limits
-
-The master key is administrative; applications should use virtual keys. On Linux/WSL:
+## 1. Initialize local files
 
 ```bash
-chmod +x scripts/create-key.sh
+cd /home/alok/LiteLLM-Platform/services/litellm
+./scripts/init-local.sh
+```
+
+Edit `runtime/secrets.env` and replace every placeholder. It is Git-ignored and set to permission `600`.
+
+The companion PostgreSQL service under `services/postgres` creates the shared `litellm-platform` Docker network. Start PostgreSQL first and use `postgres:5432` in `DATABASE_URL`.
+
+For reproducible builds, edit `build.env` and pin `LITELLM_BASE_IMAGE` to a tested digest instead of `main-latest`.
+
+## 2. Build locally
+
+```bash
+./scripts/build.sh
+```
+
+Equivalent command:
+
+```bash
+docker compose \
+  --env-file build.env \
+  --env-file runtime/nonsecret.env \
+  build --pull litellm
+```
+
+## 3. Run the exact image
+
+```bash
+./scripts/run.sh
+```
+
+The script uses `--no-build`, preventing an accidental rebuild:
+
+```bash
+docker compose \
+  --env-file build.env \
+  --env-file runtime/nonsecret.env \
+  up -d --no-build litellm
+```
+
+## 4. Test locally
+
+```bash
+./scripts/smoke-test.sh
+
+docker compose \
+  --env-file build.env \
+  --env-file runtime/nonsecret.env \
+  logs -f litellm
+```
+
+Create an application key with budget, RPM, TPM, model access, and concurrency controls:
+
+```bash
 ./scripts/create-key.sh
 ```
 
-On Windows PowerShell:
+Applications should use virtual keys, never the master key.
 
-```powershell
-.\scripts\create-key.ps1
+## 5. Push the tested image
+
+Set the target repository and immutable tag in `build.env`:
+
+```dotenv
+IMAGE_REPOSITORY=registry.example.com/ai/litellm-service
+IMAGE_TAG=git-abc123
 ```
 
-The JSON response contains `key`. Store it in a secret manager. The default key has a $10/30-day nominal budget, 30 RPM, 30,000 TPM, and at most five parallel requests. Override PowerShell defaults if needed:
-
-```powershell
-.\scripts\create-key.ps1 -MonthlyBudget 25 -RpmLimit 60 -TpmLimit 60000
-```
-
-Or override Linux/WSL defaults:
+Tag the already-tested local image if its current name differs, then push it:
 
 ```bash
-MONTHLY_BUDGET=25 RPM_LIMIT=60 TPM_LIMIT=60000 MAX_PARALLEL_REQUESTS=10 ./scripts/create-key.sh
+docker tag litellm-service:local \
+  registry.example.com/ai/litellm-service:git-abc123
+
+./scripts/push.sh
 ```
 
-Budget values are currency-denominated spend derived from the nominal costs in `config.yaml`. `30d` resets on the first day of each month at 00:00 UTC.
+Record the returned registry digest. Tagging and pushing do not rebuild the image.
 
-## 5. Test requests
+## 6. Run the same image on a VM
 
-Replace `YOUR_CLIENT_KEY` with the generated virtual key.
+Copy these files to the VM:
 
-Load-balanced free route:
-
-```powershell
-curl.exe http://localhost:4000/v1/chat/completions -H "Authorization: Bearer YOUR_CLIENT_KEY" -H "Content-Type: application/json" -d '{"model":"chat-free","messages":[{"role":"user","content":"Reply with the model family you are."}],"max_tokens":50}'
+```text
+compose.yaml
+build.env
+runtime/nonsecret.env
+runtime/secrets.env
 ```
 
-Specific Gemma route with automatic free-router fallback:
-
-```powershell
-curl.exe http://localhost:4000/v1/chat/completions -H "Authorization: Bearer YOUR_CLIENT_KEY" -H "Content-Type: application/json" -d '{"model":"gemma-31b-free","messages":[{"role":"user","content":"Say hello in one sentence."}],"max_tokens":50}'
-```
-
-OpenRouter free-pool route:
-
-```powershell
-curl.exe http://localhost:4000/v1/chat/completions -H "Authorization: Bearer YOUR_CLIENT_KEY" -H "Content-Type: application/json" -d '{"model":"openrouter-free","messages":[{"role":"user","content":"Return only: OK"}],"max_tokens":10}'
-```
-
-Free endpoints are intended for development and low-volume use; availability, latency, and limits are controlled by OpenRouter and its upstream providers.
-
-### Test production controls locally
-
-All tests can be run from the Docker host against `localhost:4000`. They exercise the real LiteLLM proxy and PostgreSQL state; model calls also require a valid OpenRouter key and internet access.
-
-Create a deliberately small test key and copy the returned `key` value:
+Use a securely created VM-specific `runtime/secrets.env`, then:
 
 ```bash
-MONTHLY_BUDGET=0.000001 RPM_LIMIT=2 TPM_LIMIT=100 MAX_PARALLEL_REQUESTS=1 ./scripts/create-key.sh
-export TEST_KEY='sk-your-generated-test-key'
+docker compose \
+  --env-file build.env \
+  --env-file runtime/nonsecret.env \
+  pull litellm
+
+docker compose \
+  --env-file build.env \
+  --env-file runtime/nonsecret.env \
+  up -d --no-build litellm
 ```
 
-Make a request:
+The database URL must use a hostname reachable from the VM container.
+
+For an offline VM:
 
 ```bash
-curl --fail-with-body http://localhost:4000/v1/chat/completions \
-  -H "Authorization: Bearer $TEST_KEY" \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"chat-free","messages":[{"role":"user","content":"Reply with one short sentence."}],"max_tokens":20}'
+./scripts/export-image.sh litellm-service:local litellm-service.tar.gz
+# Copy the archive to the VM, then:
+gzip -dc litellm-service.tar.gz | docker load
 ```
 
-- **Load balancing:** repeat the call and inspect LiteLLM logs/response metadata; `chat-free` has two deployments eligible for selection.
-- **RPM limiting:** send three requests within one minute. With `RPM_LIMIT=2`, the third should return HTTP 429.
-- **Budgeting:** the nominal model prices are $0.10/M input tokens and $0.20/M output tokens. The tiny test budget should be exhausted quickly; a later request should be rejected. Spend logging can be asynchronous, so allow a short delay before the follow-up request.
-- **Concurrency:** run two slow requests simultaneously. With `MAX_PARALLEL_REQUESTS=1`, one should be rejected while the other is active.
-- **Fallback:** fallback happens only after eligible failures/retries. Free-provider availability is external, so do not deliberately corrupt production configuration merely to test it on a shared instance.
+## 7. Future Kubernetes use
 
-Delete or revoke the temporary test key after testing through the LiteLLM Admin UI/API.
+No Kubernetes manifests are included now. The current structure already maps cleanly:
 
-## Operations
+| Current artifact | Future Kubernetes resource |
+|---|---|
+| Tested registry digest | Deployment container image |
+| `runtime/nonsecret.env` | ConfigMap |
+| `runtime/secrets.env` | Secret/external secret manager |
+| Port `4000` | Service |
+| Health endpoints | Startup, readiness, and liveness probes |
 
-```powershell
-docker compose restart litellm
-docker compose logs --tail 200 litellm
-docker compose down
+The baked `config.yaml` stays part of the tested image. Only infrastructure manifests need to be added later.
+
+Keep one replica until Redis shared counters are configured for consistent rate limits, budgets, concurrency, and routing across replicas.
+
+## 8. CI
+
+The workflow is stored at:
+
+```text
+.github/workflows/litellm-build-image.yml
 ```
 
-`docker compose down` stops only LiteLLM. It does not stop or delete the separately managed PostgreSQL service or its data.
+It uses a Linux self-hosted runner because a Docker Desktop or private-LAN registry is not reachable from a GitHub-hosted runner.
 
-For horizontal LiteLLM replicas, add Redis and configure shared router state before scaling; this project intentionally runs one gateway service with multiple workers. Place TLS/reverse-proxy authentication in front of port 4000 for any non-local exposure, restrict the Admin UI, back up the PostgreSQL volume, and monitor health, error rate, latency, and budget rejection responses.
+Required repository variables:
 
-Redis is intentionally deferred in the current single-container deployment. Before adding a second LiteLLM container or host, follow the complete [future Redis scaling guide](docs/REDIS_SCALING.md) for architecture, configuration, security, rollout, and validation.
+```text
+IMAGE_REPOSITORY=localhost:5000/litellm-service
+LITELLM_BASE_IMAGE=docker.litellm.ai/berriai/litellm@sha256:TESTED_BASE_DIGEST
+```
 
-## Official syntax references
+The runner needs Docker and labels:
 
-- [Config file, model aliases, environment values, load balancing, and fallbacks](https://docs.litellm.ai/docs/proxy/configs)
-- [Routing and load balancing](https://docs.litellm.ai/docs/proxy/load_balancing)
-- [Fallbacks and retry behavior](https://docs.litellm.ai/docs/proxy/reliability)
-- [Virtual-key budgets and rate limits](https://docs.litellm.ai/docs/proxy/users)
-- [Ollama provider](https://docs.litellm.ai/docs/providers/ollama)
-- [OpenAI-compatible endpoints (llama.cpp)](https://docs.litellm.ai/docs/providers/openai_compatible)
+```text
+self-hosted
+linux
+litellm-builder
+```
+
+CI builds a commit-tagged image, verifies the embedded config hash and secret exclusion, pushes the tested image, and reports its immutable digest.
+
+## Template rules for future services
+
+1. Build code and versioned non-secret behavior into the image.
+2. Never copy credentials or `.env` files into an image.
+3. Build once and test that exact image.
+4. Tag and push without rebuilding.
+5. Deploy by immutable digest when possible.
+6. Map runtime non-secrets to a ConfigMap.
+7. Map runtime secrets to a Secret manager.
+8. Keep environment differences outside the image.
+9. Add health checks, resource limits, graceful termination, and rollback checks.
+10. Pin base images and scan final images before promotion.

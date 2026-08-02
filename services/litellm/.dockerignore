@@ -1,0 +1,6 @@
+# Deny by default: only files explicitly required to build the image are sent
+# to Docker. This prevents accidental inclusion of .env, keys, Git data, etc.
+*
+!Dockerfile
+!config.yaml
+

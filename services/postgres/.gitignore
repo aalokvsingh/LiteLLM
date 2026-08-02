@@ -1,0 +1,6 @@
+runtime/nonsecret.env
+runtime/secrets.env
+backups/*.sql
+backups/*.sql.gz
+*.log
+

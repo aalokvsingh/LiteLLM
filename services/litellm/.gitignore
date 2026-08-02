@@ -1,3 +1,6 @@
-.env
+build.env
+runtime/nonsecret.env
+runtime/secrets.env
+*.tar
+*.tar.gz
 *.log
-
