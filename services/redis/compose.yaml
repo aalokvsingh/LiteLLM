@@ -1,0 +1,42 @@
+name: platform-redis
+
+services:
+  redis:
+    image: ${REDIS_IMAGE:-redis:7.4.5-alpine}
+    container_name: platform-redis
+    env_file:
+      - ./runtime/nonsecret.env
+      - ./runtime/secrets.env
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in runtime/secrets.env}
+    command:
+      - /bin/sh
+      - -ec
+      - exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDIS_PASSWORD"
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      platform:
+        aliases:
+          - redis
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  redis_data:
+
+networks:
+  platform:
+    name: litellm-platform
+    external: true

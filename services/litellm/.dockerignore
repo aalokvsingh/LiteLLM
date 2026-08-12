@@ -3,4 +3,5 @@
 *
 !Dockerfile
 !config.yaml
-
+!docker-entrypoint.sh
+!render-config.py

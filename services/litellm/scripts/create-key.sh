@@ -10,7 +10,7 @@ curl --fail-with-body --silent --show-error \
   -H 'Content-Type: application/json' \
   -d "{
     \"key_alias\": \"local-app\",
-    \"models\": [\"chat-free\", \"free-fallback\"],
+    \"models\": [\"chat-free\", \"nemotron-free\", \"north-code-free\", \"gemma-free\", \"gpt-oss-free\"],
     \"max_budget\": ${MONTHLY_BUDGET:-10},
     \"budget_duration\": \"30d\",
     \"rpm_limit\": ${RPM_LIMIT:-30},

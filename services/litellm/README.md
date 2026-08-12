@@ -23,6 +23,9 @@ services/litellm/
 `-- scripts/
     |-- init-local.sh
     |-- build.sh
+    |-- verify-image.sh
+    |-- validate-config.sh
+    |-- configure-redis.sh
     |-- run.sh
     |-- smoke-test.sh
     |-- create-key.sh
@@ -41,6 +44,83 @@ services/litellm/
 
 This boundary means Kubernetes can be added later without changing the Dockerfile, image, or application configuration.
 
+### Build image versus runtime configuration
+
+The Dockerfile creates one reusable application image:
+
+```text
+official LiteLLM 1.93.1 image (immutable digest)
+  + config.yaml
+  + docker-entrypoint.sh
+  = litellm-service:<platform-version>
+```
+
+`LITELLM_BASE_IMAGE`, `LITELLM_VERSION`, and `IMAGE_VERSION` are build arguments. They select and label image
+contents; they are not application runtime variables. Compose retains a `build` section for convenient local builds,
+but `./scripts/run.sh` uses `--no-build`. Kubernetes should pull the already-built final image by registry digest and
+inject only runtime configuration.
+
+`docker-entrypoint.sh` is the common Docker, Compose, and Kubernetes startup contract. It validates
+`LITELLM_WORKERS`, adds `--num_workers`, and delegates to LiteLLM's upstream production entrypoint. Compose does not
+repeat the application command.
+
+## Models, routing, and reliability
+
+| Public alias | Behavior | OpenRouter model |
+|---|---|---|
+| `chat-free` | Load-balanced group | All four models below |
+| `nemotron-free` | Direct family alias | `nvidia/nemotron-3-super-120b-a12b:free` |
+| `north-code-free` | Direct coding alias | `cohere/north-mini-code:free` |
+| `gemma-free` | Direct Gemma alias | `google/gemma-4-26b-a4b-it:free` |
+| `gpt-oss-free` | Direct OpenAI open-weight alias | `openai/gpt-oss-20b:free` |
+| `openrouter-free` | Last-resort internal fallback | OpenRouter's current free pool |
+
+Repeating `model_name: chat-free` four times creates one LiteLLM model group. `simple-shuffle` randomly selects an
+available deployment. Requests retry at most twice inside the group; repeatedly failing deployments cool down for 30
+seconds; then LiteLLM evaluates the alias-specific ordered fallback list. The bounded chain returns an error when
+exhausted.
+
+Free endpoints are not an availability guarantee. OpenRouter can change quotas, availability, identifiers, retention
+policies, or pricing. Nominal costs in `config.yaml` are internal chargeback values used to keep budgets meaningful,
+not claims about OpenRouter billing.
+
+## Redis caching and shared state
+
+Redis integration is controlled independently at container startup. The example values are disabled, while an
+operator can enable only the capabilities a deployment needs:
+
+| Platform flag | Enabled behavior |
+|---|---|
+| `FEATURE_REDIS_ROUTING_ENABLED` | Shares router cooldown and coordination state between workers or pods. |
+| `FEATURE_RESPONSE_CACHE_ENABLED` | Stores exact chat/completion responses for 600 seconds. |
+| `FEATURE_REDIS_AUTH_CACHE_ENABLED` | Shares virtual-key authentication cache entries for 300 seconds. |
+
+When all three flags are `false`, the rendered LiteLLM configuration contains no Redis host, password, or cache
+client configuration. Redis credentials are not required and LiteLLM does not initialize Redis. When any flag is
+`true`, startup requires `REDIS_HOST`, `REDIS_PORT`, and `REDIS_PASSWORD`; an invalid flag, missing setting, or invalid
+port stops startup with configuration exit status 78. Flags are rendered once at startup, so changing one requires a
+container restart.
+
+LiteLLM connects to the standalone `services/redis` service using `redis:6379` on `litellm-platform`. After
+initializing Redis and deliberately enabling the desired flags in `runtime/nonsecret.env`, run:
+
+```bash
+./scripts/configure-redis.sh
+```
+
+The current local profile enables all three uses:
+
+- Exact response caching for chat/completion calls under `litellm:response-cache`, with a 600-second TTL.
+- Shared virtual-key authentication caching with a 300-second TTL.
+- Shared router/rate state across workers and future pods.
+
+Exact caching stores request-derived keys and responses in Redis. Sensitive or non-repeatable requests should send
+`"cache": {"no-store": true}`. Semantic caching is not enabled because approximate matches can be unsafe for
+multi-turn and agentic workloads. Redis is not the system of record; PostgreSQL remains the control-plane store.
+
+Other applications should use separate key prefixes/database numbers. Logical Redis databases are not a security
+boundary; use separate instances when independent credentials or hard isolation are required.
+
 ## 1. Initialize local files
 
 ```bash
@@ -52,12 +132,18 @@ Edit `runtime/secrets.env` and replace every placeholder. It is Git-ignored and 
 
 The companion PostgreSQL service under `services/postgres` creates the shared `litellm-platform` Docker network. Start PostgreSQL first and use `postgres:5432` in `DATABASE_URL`.
 
-For reproducible builds, edit `build.env` and pin `LITELLM_BASE_IMAGE` to a tested digest instead of `main-latest`.
+Initialize and start `services/redis`, then run `./scripts/configure-redis.sh`. In Kubernetes, provide `REDIS_HOST`,
+`REDIS_PORT`, and `REDIS_PASSWORD` from a ConfigMap and secret manager instead.
+
+The default build uses stable LiteLLM `1.93.1`, pinned to its signed GHCR release digest. Upgrade
+`LITELLM_VERSION` and `LITELLM_BASE_IMAGE` together only after validating the new release.
 
 ## 2. Build locally
 
 ```bash
 ./scripts/build.sh
+./scripts/verify-image.sh
+./scripts/validate-config.sh
 ```
 
 Equivalent command:
@@ -102,6 +188,16 @@ Create an application key with budget, RPM, TPM, model access, and concurrency c
 ```
 
 Applications should use virtual keys, never the master key.
+
+Verify Redis cache health with the administrative master key:
+
+```bash
+master_key=$(sed -n 's/^LITELLM_MASTER_KEY=//p' runtime/secrets.env)
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $master_key" \
+  http://127.0.0.1:4000/cache/ping
+unset master_key
+```
 
 ## 5. Push the tested image
 
@@ -172,7 +268,21 @@ No Kubernetes manifests are included now. The current structure already maps cle
 
 The baked `config.yaml` stays part of the tested image. Only infrastructure manifests need to be added later.
 
-Keep one replica until Redis shared counters are configured for consistent rate limits, budgets, concurrency, and routing across replicas.
+The image owns its startup contract. `docker-entrypoint.sh` validates `LITELLM_WORKERS` and delegates to LiteLLM's
+upstream production entrypoint, so Docker Compose does not duplicate the image command. In Kubernetes:
+
+- Set `LITELLM_WORKERS` through a ConfigMap-backed environment variable.
+- Normally omit `command` and `args` so the tested image defaults are used.
+- Kubernetes `args` replace the image `CMD` but still pass through the platform entrypoint.
+- Kubernetes `command` replaces the image `ENTRYPOINT`; use it only when intentionally running another process.
+- Send `SIGTERM` and allow at least the documented 30-second termination grace period.
+
+Redis shared state is configured, but multi-replica behavior still requires Kubernetes load, dependency-outage, and
+tenant-isolation tests before scaling beyond one replica.
+
+For Kubernetes, put the three feature flags and non-secret Redis endpoint in a ConfigMap and the Redis password in a
+Secret or external secret manager. Keep flags disabled in workloads that do not need Redis; the same tested image can
+serve both configurations without changing its command or rebuilding it.
 
 ## 8. CI
 
@@ -188,7 +298,7 @@ Required repository variables:
 
 ```text
 IMAGE_REPOSITORY=localhost:5000/litellm-service
-LITELLM_BASE_IMAGE=docker.litellm.ai/berriai/litellm@sha256:TESTED_BASE_DIGEST
+LITELLM_BASE_IMAGE=ghcr.io/berriai/litellm:v1.93.1@sha256:caee7ffd8ae5ff84d4d37610a1871367eb037d5349ace155b2f9fd9e44cb5e1f
 ```
 
 The runner needs Docker and labels:
@@ -200,6 +310,14 @@ litellm-builder
 ```
 
 CI builds a commit-tagged image, verifies the embedded config hash and secret exclusion, pushes the tested image, and reports its immutable digest.
+
+## Official references
+
+- [LiteLLM OpenRouter provider](https://docs.litellm.ai/docs/providers/openrouter)
+- [LiteLLM load balancing](https://docs.litellm.ai/docs/proxy/load_balancing)
+- [LiteLLM fallbacks, retries, timeouts, and cooldowns](https://docs.litellm.ai/docs/proxy/reliability)
+- [LiteLLM Redis response caching](https://docs.litellm.ai/docs/proxy/caching)
+- [OpenRouter free models](https://openrouter.ai/collections/free-models)
 
 ## Template rules for future services
 

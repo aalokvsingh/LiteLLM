@@ -7,10 +7,10 @@ Standalone PostgreSQL service managed separately from LiteLLM. Both services joi
 | Client | Host | Port | User | Database | Password |
 |---|---|---:|---|---|---|
 | LiteLLM container | `postgres` | `5432` | `litellm` | `litellm` | `services/postgres/runtime/secrets.env` |
-| Docker host tools | `127.0.0.1` | `5433` | `litellm` | `litellm` | same secret file |
+| Docker host tools | `127.0.0.1` | `5432` | `litellm` | `litellm` | same secret file |
 | Other LAN machines | Not exposed | — | — | — | — |
 
-The host port defaults to `5433` to avoid conflicts with another PostgreSQL installation. PostgreSQL is not exposed to the LAN.
+The host port defaults to PostgreSQL's standard port, `5432`. PostgreSQL is bound to loopback and is not exposed to the LAN. Stop or reconfigure any other local PostgreSQL instance before starting this service.
 
 ## 1. Initialize
 
@@ -62,7 +62,7 @@ Connect from a host-installed `psql` client:
 
 ```bash
 export PGPASSWORD="$(sed -n 's/^POSTGRES_PASSWORD=//p' runtime/secrets.env)"
-psql -h 127.0.0.1 -p 5433 -U litellm -d litellm
+psql -h 127.0.0.1 -p 5432 -U litellm -d litellm
 unset PGPASSWORD
 ```
 

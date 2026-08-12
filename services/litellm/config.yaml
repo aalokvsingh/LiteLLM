@@ -1,47 +1,125 @@
-# This file is baked into the immutable service image. It must never contain
-# credentials. Provider/database keys are loaded from runtime environment vars.
+# LiteLLM gateway configuration
+#
+# This non-secret file is baked into the service image. Environment-specific
+# credentials and endpoints are injected at runtime. Public clients call the
+# stable aliases below; they never need to know OpenRouter model identifiers.
 
 model_list:
-  # Both deployments share one public alias. LiteLLM load-balances requests to
-  # `chat-free` between the currently available free Gemma endpoints.
+  # -------------------------------------------------------------------------
+  # Load-balanced public alias
+  # -------------------------------------------------------------------------
+  # Repeating model_name=chat-free creates one LiteLLM model group with four
+  # deployments. `simple-shuffle` randomly selects an available deployment.
+  # Free-tier availability and limits are controlled by OpenRouter and can
+  # change without notice.
   - model_name: chat-free
-    litellm_params:
+    litellm_params: &nemotron
+      model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      # Nominal internal chargeback prices keep LiteLLM budgets meaningful
+      # even while OpenRouter advertises this endpoint at $0.
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000002
+
+  - model_name: chat-free
+    litellm_params: &north_code
+      model: openrouter/cohere/north-mini-code:free
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000002
+
+  - model_name: chat-free
+    litellm_params: &gemma
       model: openrouter/google/gemma-4-26b-a4b-it:free
       api_key: os.environ/OPENROUTER_API_KEY
-      # Nominal internal prices make budget controls meaningful even though the
-      # provider currently charges $0: $0.10/M input, $0.20/M output tokens.
+      timeout: 90
       input_cost_per_token: 0.0000001
       output_cost_per_token: 0.0000002
 
   - model_name: chat-free
-    litellm_params:
-      model: openrouter/google/gemma-4-31b-it:free
+    litellm_params: &gpt_oss
+      model: openrouter/openai/gpt-oss-20b:free
       api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
       input_cost_per_token: 0.0000001
       output_cost_per_token: 0.0000002
 
-  # OpenRouter selects from its current free pool. This improves fallback
-  # availability but does not guarantee a specific model family.
-  - model_name: free-fallback
+  # -------------------------------------------------------------------------
+  # Direct aliases
+  # -------------------------------------------------------------------------
+  # Use these when an application needs a specific model family. YAML anchors
+  # keep the provider configuration identical to the load-balanced entries.
+  - model_name: nemotron-free
+    litellm_params: *nemotron
+
+  - model_name: north-code-free
+    litellm_params: *north_code
+
+  - model_name: gemma-free
+    litellm_params: *gemma
+
+  - model_name: gpt-oss-free
+    litellm_params: *gpt_oss
+
+  # Last-resort fallback. OpenRouter selects from its currently available free
+  # pool, so the actual model family is intentionally not guaranteed.
+  - model_name: openrouter-free
     litellm_params:
       model: openrouter/openrouter/free
       api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 90
       input_cost_per_token: 0.0000001
       output_cost_per_token: 0.0000002
 
 router_settings:
+  # General-purpose random distribution across deployments sharing an alias.
   routing_strategy: simple-shuffle
+
+  # Retry at most twice inside a model group, then evaluate its fallback list.
   num_retries: 2
-  timeout: 120
+  timeout: 90
+
+  # Cool down a repeatedly failing deployment instead of selecting it again.
   allowed_fails: 2
   cooldown_time: 30
 
+  # Shared state is required when multiple workers/pods route concurrently.
+  redis_host: os.environ/REDIS_HOST
+  redis_port: os.environ/REDIS_PORT
+  redis_password: os.environ/REDIS_PASSWORD
+
 litellm_settings:
   drop_params: true
-  request_timeout: 120
+  request_timeout: 90
   num_retries: 2
+
+  # Exact-request response caching. Same request parameters produce the same
+  # cache key. This is not semantic caching and does not match paraphrases.
+  cache: true
+  enable_redis_auth_cache: true
+  cache_params:
+    type: redis
+    host: os.environ/REDIS_HOST
+    port: os.environ/REDIS_PORT
+    password: os.environ/REDIS_PASSWORD
+    namespace: litellm:response-cache
+    ttl: 600
+    max_connections: 100
+    supported_call_types:
+      - completion
+      - acompletion
+
+  # Ordered failover. The load-balanced alias first exhausts its own available
+  # deployments and then uses OpenRouter's general free router. Direct aliases
+  # cross over to other named families before the general free router.
   fallbacks:
-    - chat-free: [free-fallback]
+    - chat-free: [openrouter-free]
+    - nemotron-free: [gemma-free, gpt-oss-free, north-code-free, openrouter-free]
+    - north-code-free: [gpt-oss-free, gemma-free, nemotron-free, openrouter-free]
+    - gemma-free: [nemotron-free, gpt-oss-free, north-code-free, openrouter-free]
+    - gpt-oss-free: [north-code-free, gemma-free, nemotron-free, openrouter-free]
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
@@ -51,13 +129,6 @@ general_settings:
   disable_spend_logs: false
   fail_closed_budget_enforcement: true
   token_rate_limit_type: total
-
-# FUTURE OLLAMA EXAMPLE (disabled)
-# Rebuild the image after adding this deployment. The runtime URL can still be
-# supplied through an environment variable, keeping the image portable.
-#
-# model_list:
-#   - model_name: gemma-local
-#     litellm_params:
-#       model: ollama_chat/gemma3:4b-it-q4_K_M
-#       api_base: os.environ/OLLAMA_API_BASE
+  # Shared virtual-key authentication entries expire quickly enough that key
+  # changes propagate while reducing repeated PostgreSQL reads across workers.
+  user_api_key_cache_ttl: 300

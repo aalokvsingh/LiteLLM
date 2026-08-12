@@ -9,9 +9,9 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        LITELLM_BASE_IMAGE: ${LITELLM_BASE_IMAGE:-docker.litellm.ai/berriai/litellm:main-latest}
+        LITELLM_BASE_IMAGE: ${LITELLM_BASE_IMAGE:-ghcr.io/berriai/litellm:v1.93.1@sha256:caee7ffd8ae5ff84d4d37610a1871367eb037d5349ace155b2f9fd9e44cb5e1f}
+        LITELLM_VERSION: ${LITELLM_VERSION:-1.93.1}
         IMAGE_VERSION: ${IMAGE_TAG:-local}
-    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "${LITELLM_WORKERS:-2}"]
     env_file:
       - ./runtime/nonsecret.env
       - ./runtime/secrets.env

@@ -10,7 +10,7 @@ services:
     ports:
       # Local administration only. LiteLLM connects over the private Docker
       # network on postgres:5432 and does not use this published host port.
-      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
