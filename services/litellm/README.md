@@ -181,6 +181,11 @@ docker compose \
   logs -f litellm
 ```
 
+Before approving a production release, execute and record the applicable cases in the
+[LiteLLM production feature test plan](../../docs/runbooks/litellm-production-feature-test-plan.md). That runbook
+contains positive, negative, dependency-failure, security, rollback, and evidence requirements for the capabilities
+implemented so far.
+
 Create an application key with budget, RPM, TPM, model access, and concurrency controls:
 
 ```bash
