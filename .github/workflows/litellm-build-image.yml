@@ -24,6 +24,7 @@ jobs:
     env:
       IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
       LITELLM_BASE_IMAGE: ${{ vars.LITELLM_BASE_IMAGE }}
+      LITELLM_VERSION: "1.93.1"
 
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +42,7 @@ jobs:
           set -euo pipefail
           docker build --pull \
             --build-arg "LITELLM_BASE_IMAGE=$LITELLM_BASE_IMAGE" \
+            --build-arg "LITELLM_VERSION=$LITELLM_VERSION" \
             --build-arg "IMAGE_VERSION=$IMAGE_TAG" \
             -t "$IMAGE_REPOSITORY:$IMAGE_TAG" .
 
@@ -54,6 +56,16 @@ jobs:
           image_hash=$(docker run --rm --entrypoint sha256sum "$image" /app/config.yaml | awk '{print $1}')
           test "$host_hash" = "$image_hash"
           docker run --rm --entrypoint sh "$image" -c 'test ! -e /app/.env && test ! -e /.env'
+          actual_version=$(docker run --rm --entrypoint python "$image" -c \
+            'import importlib.metadata as metadata; print(metadata.version("litellm"))')
+          test "$actual_version" = "$LITELLM_VERSION"
+          test "$(docker image inspect "$image" --format '{{json .Config.Entrypoint}}')" = \
+            '["/app/platform/docker-entrypoint.sh"]'
+
+      - name: Verify Redis feature controls
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: ./scripts/test-feature-flags.sh "$IMAGE_REPOSITORY:$IMAGE_TAG"
 
       - name: Push tested image
         env:
@@ -68,4 +80,3 @@ jobs:
           image="$IMAGE_REPOSITORY:$IMAGE_TAG"
           docker pull "$image"
           docker image inspect "$image" --format '{{index .RepoDigests 0}}' >> "$GITHUB_STEP_SUMMARY"
-
